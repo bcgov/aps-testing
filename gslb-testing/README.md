@@ -2,7 +2,14 @@
 
 These tests check how the F5 Global Server Load Balancer (GSLB) answers for the API gateway when the health check on Gold, Gold DR or both sites fails.
 
-The gateway's GSLB name is `ggw.<env>.api.gov.bc.ca.glb.gov.bc.ca`. Dev uses `ggw.dev.api.gov.bc.ca.glb.gov.bc.ca`. It answers with Gold (`142.34.229.4`) or Gold DR (`142.34.64.4`) with a 30s TTL. The GSLB checks `https://ggw.<env>.api.gov.bc.ca/health` on each site's router. That path is served by the `bcgov-health-api-<env>-generic-api` deployment in `b8840c-tools`, so scaling that deployment to 0 makes the site look down to the GSLB.
+| Environment | GSLB name | Health check |
+|---|---|---|
+| dev | `ggw.dev.api.gov.bc.ca.glb.gov.bc.ca` | `https://ggw.dev.api.gov.bc.ca/health` |
+| prod | `ggw.api.gov.bc.ca.glb.gov.bc.ca` | `https://ggw.api.gov.bc.ca/health` |
+
+Test has a health-api (`ggw.test.api.gov.bc.ca`) but no GSLB name: `ggw.test.api.gov.bc.ca.glb.gov.bc.ca` is NXDOMAIN.
+
+The GSLB answers with Gold (`142.34.229.4`) or Gold DR (`142.34.64.4`), with a 30s TTL. It runs the health check against each site's router. The `/health` path is served by the `bcgov-health-api-<env>-generic-api` deployment in `b8840c-tools`, so scaling that deployment to 0 makes the site look down to the GSLB.
 
 | File | What it is |
 |---|---|
@@ -12,7 +19,15 @@ The gateway's GSLB name is `ggw.<env>.api.gov.bc.ca.glb.gov.bc.ca`. Dev uses `gg
 
 ## Running `gslb-test.sh`
 
-You need `oc` logged in to Gold and Gold DR (contexts `gold` and `golddr`; override with `GOLD_CTX` / `GOLDDR_CTX`), plus `dig` and `curl`. Only `ENV=dev` (the default) can be changed. Read-only commands such as `status`, `probe`, `watch` and `agent-dns` work for any environment.
+You need `dig`, `curl`, and `oc` logged in to Gold and Gold DR with access to `b8840c-tools`:
+
+```bash
+oc login https://api.gold.devops.gov.bc.ca:6443 --web
+oc login https://api.golddr.devops.gov.bc.ca:6443 --web
+```
+
+- **Contexts:** the script finds the contexts those logins wrote by matching the API server URL, so it doesn't matter what the contexts are called. To pick specific ones, set `GOLD_CTX` and `GOLDDR_CTX`. `status` prints the contexts it used.
+- **Environments:** only `ENV=dev` (the default) can be changed. With `ENV=prod`, the read-only commands (`status`, `probe`, `watch` and `agent-dns`) also work.
 
 Run one step at a time and check the result before the next:
 

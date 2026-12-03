@@ -35,8 +35,15 @@
 #
 #   -y   do not ask for confirmation
 #
+# Log in first with `oc login https://api.gold.devops.gov.bc.ca:6443 --web`
+# and `oc login https://api.golddr.devops.gov.bc.ca:6443 --web`. The script
+# finds the contexts those logins wrote by API server URL.
+#
 # Environment (defaults in brackets):
-#   ENV [dev]   only dev may be changed; read-only commands work for any env
+#   ENV [dev]   dev or prod (test has no GSLB name). Only dev may be
+#               changed; read-only commands work for prod too.
+#   GOLD_CTX, GOLDDR_CTX
+#               kubeconfig contexts to use instead of looking them up
 #   SETTLE [45] restore and gold-down stop watching early once the expected
 #               end state (all three resolvers agree) has held this many
 #               seconds; 0 watches the full time. dr-down (no change
@@ -57,8 +64,11 @@ if [ "$ENV" = "prod" ]; then HOST="ggw.api.gov.bc.ca"; else HOST="ggw.$ENV.api.g
 GSLB_NAME="$HOST.glb.gov.bc.ca"
 GOLD_IP="142.34.229.4"
 GOLDDR_IP="142.34.64.4"
-GOLD_CTX="${GOLD_CTX:-gold}"
-GOLDDR_CTX="${GOLDDR_CTX:-golddr}"
+GOLD_SERVER="https://api.gold.devops.gov.bc.ca:6443"
+GOLDDR_SERVER="https://api.golddr.devops.gov.bc.ca:6443"
+# Found from the kubeconfig by API server URL unless set (see need_contexts).
+GOLD_CTX="${GOLD_CTX:-}"
+GOLDDR_CTX="${GOLDDR_CTX:-}"
 TOOLS_NS="b8840c-tools"
 HEALTH_DEPLOY="bcgov-health-api-$ENV-generic-api"
 AGENT_DEPLOY="bcgov-switchover-$ENV-generic-api"
@@ -82,6 +92,36 @@ confirm() {
   local answer
   read -r -p "$* [y/N] " answer
   case "$answer" in y|Y|yes) return 0 ;; *) say "Cancelled."; exit 1 ;; esac
+}
+
+# The kubeconfig context for an API server URL, as `oc login <url>` writes it
+# (e.g. b8840c-tools/api-gold-devops-gov-bc-ca:6443/<user>). Prefers a
+# context whose namespace is $TOOLS_NS; any context on that cluster works,
+# because every oc call passes -n.
+context_for_server() {
+  oc config view -o jsonpath='{range .clusters[*]}C	{.name}	{.cluster.server}{"\n"}{end}{range .contexts[*]}X	{.name}	{.context.cluster}	{.context.namespace}{"\n"}{end}' 2>/dev/null \
+    | awk -F'\t' -v s="$1" -v ns="$TOOLS_NS" '
+        $1 == "C" { sub(/\/$/, "", $3); if ($3 == s) c[$2] = 1 }
+        $1 == "X" && ($3 in c) { if ($4 == ns && best == "") best = $2; if (any == "") any = $2 }
+        END { print (best != "" ? best : any) }'
+}
+
+# Find (unless GOLD_CTX/GOLDDR_CTX are set) and check the Gold and Gold DR
+# contexts. Needed by every command that uses oc.
+need_contexts() {
+  local site server var c
+  command -v oc >/dev/null || die "oc not found"
+  for site in gold golddr; do
+    if [ "$site" = gold ]; then server="$GOLD_SERVER"; var=GOLD_CTX; else server="$GOLDDR_SERVER"; var=GOLDDR_CTX; fi
+    c="${!var}"
+    if [ -z "$c" ]; then
+      c=$(context_for_server "$server")
+      [ -n "$c" ] || die "no kubeconfig context for $server. Run: oc login $server --web"
+      printf -v "$var" '%s' "$c"
+    fi
+    oc --context="$c" whoami >/dev/null 2>&1 \
+      || die "not logged in to $site (context $c). Run: oc login $server --web"
+  done
 }
 
 ctx_for() {
@@ -214,7 +254,9 @@ automation_of() {
 require_automation_off() {
   local c a
   for c in "$GOLD_CTX" "$GOLDDR_CTX"; do
-    a=$(automation_of "$c")
+    # A failed read (no access, no such deployment) must not count as "off".
+    a=$(automation_of "$c") || die "cannot read $AGENT_DEPLOY in $TOOLS_NS on $c"
+    [ "$a" = "false" ] || [ "$a" = "true" ] || die "AUTOMATION_ENABLED on $c's $AGENT_DEPLOY is '$a', expected true or false"
     [ "$a" = "true" ] && die "AUTOMATION_ENABLED=true on $c's $AGENT_DEPLOY. Run 'agents off' first."
     oc --context="$c" -n "$TOOLS_NS" rollout status deploy/"$AGENT_DEPLOY" --timeout=5s >/dev/null 2>&1 \
       || die "$c's $AGENT_DEPLOY is still rolling out; wait for it before scaling."
@@ -228,6 +270,7 @@ require_dev() {
 cmd_status() {
   local c site
   say "ENV=$ENV  name=$GSLB_NAME"
+  say "contexts: gold=$GOLD_CTX golddr=$GOLDDR_CTX"
   for site in gold golddr; do
     c=$(ctx_for "$site")
     printf '  %-6s agent automation=%-5s ready=%s  state=%s  health-api replicas=%s ready=%s\n' "$site" \
@@ -337,7 +380,8 @@ cmd_agent_dns() {
 
 [ "${1:-}" = "-y" ] && { YES=1; shift; }
 command -v dig >/dev/null || die "dig not found"
-command -v oc >/dev/null || die "oc not found"
+case "$ENV" in dev|prod) ;; *) die "ENV must be dev or prod (only they have a GSLB name), not '$ENV'" ;; esac
+case "${1:-}" in status|agents|scenario|restore|agent-dns) need_contexts ;; esac
 
 case "${1:-}" in
   status)    cmd_status ;;
