@@ -57,13 +57,28 @@ Run one step at a time and check the result before the next:
 
 ## Results: 2026-12-03 (dev)
 
+The Oct 2021 suite measured through a recursive resolver with `dig +short`, timed from when its own `/health` check saw the change. The Dec 2026 run queried the GSLB nameservers directly.
+
 | Scenario | Oct 2021 | Dec 2026 |
 |---|---|---|
-| gold-down | DR only after 1–30s | DR only, ~50s after Gold `/health` failed. Both nameservers switched in the same probe. |
-| restore after gold-down | Gold after 20–40s | Gold ~22s after scaling back up |
+| gold-down | DR only, 1–29s after `/health` failed | DR only, ~50s after Gold `/health` failed. Both nameservers switched in the same probe. |
+| restore after gold-down | Gold (already answering by the time the suite saw `/health` UP) | Gold ~22s after scaling back up |
 | dr-down | Gold only | Gold only, no change |
-| both-down | Empty answer, or both IPs, alternating query by query, after 30–45s | **No answer**: the nameservers drop A queries for the name, ~55s after both `/health` failed. Recursive resolvers return SERVFAIL. |
+| both-down | Oct 10: both IPs. Oct 27, after [APS-739](https://dpdd.atlassian.net/browse/APS-739): no IPs, 42s after both `/health` failed | **No answer**: the nameservers drop A queries for the name, ~55s after both `/health` failed. Recursive resolvers return SERVFAIL. |
 | restore after both-down | — | Gold ~35s after scaling back up (~3s after `/health` was UP). Nothing cached the failure. |
+
+### Both down is deliberate (APS-739)
+
+The Oct 10 2021 run found that with both sites down, the GSLB returned both IPs. The WideIP's fallback method was `None`, which returns every IP in the pool when all members are unavailable.
+
+The case that matters is DR in maintenance plus a Gold outage: traffic must not go to DR. The switchover agent's DR maintenance (`golddr-maintenance`) scales DR's health-api to 0. So under `None`, a Gold outage would have sent traffic to the DR site that was in maintenance.
+
+[APS-739](https://dpdd.atlassian.net/browse/APS-739) had the network team change the fallback to `Drop Packet`. The Oct 27 2021 re-run (`test_dr_maintenance_with_outage` and the total-outage test) then returned no IPs.
+
+The Dec 2026 run confirms the setting is still in place:
+- **Same condition:** to the GSLB, `both-down` is the same as DR in maintenance plus a Gold outage, since both health-apis are at 0.
+- **What it doesn't cover:** the run reached that state from both sites up, not by taking DR down first as the 2021 test did.
+- **Agents:** they were in `active-passive` with automation off, not in `golddr-maintenance`.
 
 ### Details
 
@@ -86,12 +101,12 @@ Run one step at a time and check the result before the next:
   - the prod name `ggw.api.gov.bc.ca.glb.gov.bc.ca`
 - A public recursive resolver returned SERVFAIL.
 - Both switchover agents logged `No DNS response` until the restore.
-- This differs from Oct 2021, when the answers were empty, or alternated between empty and both IPs. The GSLB configuration has probably changed since then.
+- This matches Oct 27 2021: the `Drop Packet` fallback from APS-739. `dig +short` through a recursive resolver shows a dropped query as no IPs.
 
 ### What this means
 
 - **Detection time:** a site whose health check fails is taken out of DNS about 50s later. Clients and the switchover agents then wait up to one more TTL (30s) for cached answers to expire.
-- **"No answer" means no healthy site:** when one site fails, the GSLB answers with the other site's IP. It gives no answer only when no site is healthy, so a sustained "no answer" means both health checks are failing (or a resolver problem), not a single-site failure.
+- **"No answer" means no healthy site:** when one site fails, the GSLB answers with the other site's IP. It gives no answer only when no site is healthy, so a sustained "no answer" means both health checks are failing (for example DR in maintenance and Gold down) or a resolver problem, not a single-site failure.
 - **Client experience when both sites are down:** clients get slow failures (resolver timeouts or SERVFAIL), not a quick NXDOMAIN. Recovery takes about 30s once either site is healthy again.
 
 ### Log format

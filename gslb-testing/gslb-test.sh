@@ -14,12 +14,13 @@
 # What the GSLB answered for dev (times from the health check failing):
 #                                   Oct 2021              Dec 2026
 #   happy     (gold up,   dr up)    Gold only             Gold only
-#   gold-down (gold down, dr up)    DR only, after 1-30s  DR only, after ~50s
+#   gold-down (gold down, dr up)    DR only, after 1-29s  DR only, after ~50s
 #   dr-down   (gold up,   dr down)  Gold only             Gold only
-#   both-down (gold down, dr down)  empty, or both IPs    no answer (queries
-#                                   alternating, after    dropped), after ~55s
-#                                   30-45s
-# See README.md for the Dec 2026 run.
+#   both-down (gold down, dr down)  Oct 10: both IPs;     no answer (queries
+#                                   Oct 27: no IPs, 42s   dropped), after ~55s
+# both-down is also "DR in maintenance + Gold outage": DR maintenance scales
+# DR's health-api to 0. No answer is deliberate: APS-739 changed the GSLB
+# fallback from None (all IPs) to Drop Packet in Oct 2021. See README.md.
 #
 # Usage: gslb-test.sh [-y] <command> [args]
 #
@@ -47,8 +48,8 @@
 #   SETTLE [45] restore and gold-down stop watching early once the expected
 #               end state (all three resolvers agree) has held this many
 #               seconds; 0 watches the full time. dr-down (no change
-#               expected) and both-down (answers may alternate) always
-#               watch the full time.
+#               expected) and both-down (to see whether the answer changes
+#               over time) always watch the full time.
 #
 # Order for a full run:
 #   status -> agents off -> scenario gold-down -> restore -> scenario dr-down
@@ -298,10 +299,10 @@ cmd_scenario() {
   case "$name" in
     happy)     gold=2; dr=2; default=180; expect="Gold only"
                end="health gold=UP dr=UP | k=GOLD c=GOLD sys=GOLD" ;;
-    gold-down) gold=0; dr=2; default=180; expect="DR only (Oct 2021: after 1-30s; Dec 2026: after ~50s)"
+    gold-down) gold=0; dr=2; default=180; expect="DR only (Oct 2021: after 1-29s; Dec 2026: after ~50s)"
                end="health gold=DOWN* dr=UP | k=DR c=DR sys=DR" ;;
     dr-down)   gold=2; dr=0; default=120; expect="Gold only" ;;
-    both-down) gold=0; dr=0; default=240; expect="Oct 2021: empty or both IPs, alternating; Dec 2026: no answer after ~55s" ;;
+    both-down) gold=0; dr=0; default=240; expect="no answer, by design since APS-739 (Oct 27 2021: after 42s; Dec 2026: after ~55s)" ;;
     *) die "unknown scenario '$name' (happy|gold-down|dr-down|both-down)" ;;
   esac
   duration="${duration:-$default}"
